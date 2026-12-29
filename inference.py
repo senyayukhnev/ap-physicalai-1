@@ -20,6 +20,7 @@ import mujoco
 import mujoco.viewer
 import numpy as np
 import torch
+from mujoco import mjx
 from mujoco_playground import registry, wrapper_torch
 from rsl_rl.runners import OnPolicyRunner
 
@@ -37,9 +38,10 @@ def parse_args() -> argparse.Namespace:
                         help="Путь к чекпоинту model_N.pt")
     parser.add_argument("--device", type=str, default=None,
                         help="Устройство PyTorch (по умолчанию: лучший доступный cuda/mps/cpu)")
-    parser.add_argument("--record", type=str, default=None,
-                        help="Путь для сохранения видео (mp4). "
-                             "По умолчанию сохраняется рядом с чекпоинтом.")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--record", help="Путь для сохранения видео (mp4)")
+    output.add_argument("--headless", action="store_true",
+                        help="Посчитать метрики без окна и записи видео")
     parser.add_argument("--episodes", type=int, default=5,
                         help="Количество эпизодов (default: 5)")
     parser.add_argument("--seed", type=int, default=42,
@@ -122,7 +124,7 @@ def build_runner(checkpoint_path: str, device: str) -> OnPolicyRunner:
     return runner
 
 
-def _override_cube_pos(state, cube_x, cube_y):
+def _override_cube_pos(env, state, cube_x, cube_y):
     """Переопределяет начальную позицию куба в состоянии среды.
 
     Куб — freejoint после 9 DOF руки (7 arm + 2 gripper).
@@ -133,20 +135,23 @@ def _override_cube_pos(state, cube_x, cube_y):
         qpos = qpos.at[..., 9].set(cube_x)
     if cube_y is not None:
         qpos = qpos.at[..., 10].set(cube_y)
-    data = state.data.replace(qpos=qpos)
-    return state.replace(data=data)
+    data = mjx.forward(env.mjx_model, state.data.replace(qpos=qpos))
+    return state.replace(data=data, obs=env._get_obs(data, state.info))
 
 
-def rollout_single_episode(env, policy, rng, episode_length, is_dict_obs,
-                           jit_reset, jit_step,
-                           cube_x=None, cube_y=None, obs_noise=0.0):
+def _make_reset(env, cube_x, cube_y):
+    if cube_x is None and cube_y is None:
+        return jax.jit(env.reset)
+
+    return jax.jit(lambda rng: _override_cube_pos(env, env.reset(rng), cube_x, cube_y))
+
+
+def rollout_single_episode(policy, rng, episode_length, is_dict_obs,
+                           jit_reset, jit_step, obs_noise=0.0, keep_trajectory=True):
     """Прогоняет один эпизод и возвращает
     (trajectory, total_reward, grasped, success, final_pos_err)."""
     state = jit_reset(rng)
-    if cube_x is not None or cube_y is not None:
-        state = _override_cube_pos(state, cube_x, cube_y)
-
-    trajectory = [state]
+    trajectory = [state] if keep_trajectory else []
     total_reward = 0.0
     max_cube_z = _cube_z(state)
     final_pos_err = _pos_err(state)
@@ -161,7 +166,8 @@ def rollout_single_episode(env, policy, rng, episode_length, is_dict_obs,
             actions = torch.clip(actions, -1.0, 1.0)
 
         state = jit_step(state, wrapper_torch._torch_to_jax(actions.flatten()))
-        trajectory.append(state)
+        if keep_trajectory:
+            trajectory.append(state)
         total_reward += float(state.reward)
         max_cube_z = max(max_cube_z, _cube_z(state))
         final_pos_err = _pos_err(state)
@@ -184,7 +190,7 @@ def run_interactive(env, policy, args, env_cfg, is_dict_obs):
     print("(видно через VNC: http://localhost:6080/vnc.html)")
     print()
 
-    jit_reset = jax.jit(env.reset)
+    jit_reset = _make_reset(env, args.cube_x, args.cube_y)
     jit_step = jax.jit(env.step)
 
     mj_data = mujoco.MjData(mj_model)
@@ -195,8 +201,6 @@ def run_interactive(env, policy, args, env_cfg, is_dict_obs):
         for ep in range(args.episodes):
             rng = jax.random.PRNGKey(args.seed + ep)
             state = jit_reset(rng)
-            if args.cube_x is not None or args.cube_y is not None:
-                state = _override_cube_pos(state, args.cube_x, args.cube_y)
             total_reward = 0.0
             max_cube_z = _cube_z(state)
             final_pos_err = _pos_err(state)
@@ -254,11 +258,9 @@ def run_interactive(env, policy, args, env_cfg, is_dict_obs):
               f"средняя награда {mean_reward:.2f}")
 
 
-def run_record(env, policy, args, env_cfg, is_dict_obs, record_path: str):
-    """Запись видео в mp4 через imageio."""
-    import imageio.v3 as iio
-
-    jit_reset = jax.jit(env.reset)
+def run_evaluation(env, policy, args, env_cfg, is_dict_obs):
+    """Оценка политики с опциональной записью видео."""
+    jit_reset = _make_reset(env, args.cube_x, args.cube_y)
     jit_step = jax.jit(env.step)
 
     all_frames = []
@@ -268,36 +270,46 @@ def run_record(env, policy, args, env_cfg, is_dict_obs, record_path: str):
     grasps = 0
     successes = 0
     total_rewards = []
+    final_errors = []
     for ep in range(args.episodes):
-        rng = jax.random.PRNGKey(args.seed + ep)
+        episode_seed = args.seed + ep
+        rng = jax.random.PRNGKey(episode_seed)
+        if args.obs_noise:
+            torch.manual_seed(episode_seed)
         trajectory, total_reward, grasped, success, final_pos_err = rollout_single_episode(
-            env, policy, rng, env_cfg.episode_length, is_dict_obs,
+            policy, rng, env_cfg.episode_length, is_dict_obs,
             jit_reset=jit_reset, jit_step=jit_step,
-            cube_x=args.cube_x, cube_y=args.cube_y,
             obs_noise=args.obs_noise,
+            keep_trajectory=args.record is not None,
         )
         grasps += int(grasped)
         successes += int(success)
         total_rewards.append(total_reward)
+        final_errors.append(final_pos_err)
         grasp_mark = "✔" if grasped else "✘"
         success_mark = "✔" if success else "✘"
         print(f"  Эпизод {ep + 1}/{args.episodes}: "
               f"reward = {total_reward:.2f}, захват: {grasp_mark}, "
               f"успех: {success_mark} (расстояние до цели = {final_pos_err:.3f} м, threshold = {SUCCESS_THRESHOLD:.2f} м)")
 
-        traj_subset = trajectory[::render_every]
-        frames = env.render(traj_subset, height=480, width=640)
-        all_frames.extend(frames)
+        if args.record is not None:
+            frames = env.render(trajectory[::render_every], height=480, width=640)
+            all_frames.extend(frames)
 
     n = len(total_rewards)
     mean_reward = sum(total_rewards) / n
     print(f"\nИтого: захватов {grasps}/{n}, "
           f"success rate = {successes}/{n}, "
           f"средняя награда {mean_reward:.2f}")
-    print(f"\nСохранение видео: {record_path} ({len(all_frames)} кадров, {fps:.0f} fps)")
-    os.makedirs(os.path.dirname(record_path) or ".", exist_ok=True)
-    iio.imwrite(record_path, np.stack(all_frames), fps=fps)
-    print("Готово!")
+    if args.record is not None:
+        import imageio.v3 as iio
+
+        print(f"\nСохранение видео: {args.record} ({len(all_frames)} кадров, {fps:.0f} fps)")
+        os.makedirs(os.path.dirname(args.record) or ".", exist_ok=True)
+        iio.imwrite(args.record, np.stack(all_frames), fps=fps)
+
+    return {"episodes": n, "grasped": grasps, "solved": successes,
+            "mean_reward": mean_reward, "final_errors_m": final_errors}
 
 
 def main():
@@ -318,8 +330,8 @@ def main():
     print(f"Эпизодов: {args.episodes}")
     print()
 
-    if args.record is not None:
-        run_record(env, policy, args, env_cfg, is_dict_obs, args.record)
+    if args.headless or args.record is not None:
+        run_evaluation(env, policy, args, env_cfg, is_dict_obs)
     else:
         run_interactive(env, policy, args, env_cfg, is_dict_obs)
 

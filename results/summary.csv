@@ -1,0 +1,6 @@
+experiment,final_train_mean_reward,successes_of_10,grasps_of_10,eval_mean_reward,train_seconds
+baseline,589.45,0,0,614.56,459
+scale_half,625.80,0,0,669.10,438
+box_target_strong,779.42,0,0,472.46,479
+qpos_strong,4507.54,0,0,106.48,420
+learning_rate_half,660.38,0,0,689.94,425

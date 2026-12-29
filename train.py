@@ -46,7 +46,19 @@ def parse_args() -> argparse.Namespace:
                         help="Интервал сохранения чекпоинтов (default: 50)")
     parser.add_argument("--seed", type=int, default=1,
                         help="Random seed (default: 1)")
-    return parser.parse_args()
+    tuning = parser.add_mutually_exclusive_group()
+    tuning.add_argument("--learning-rate", type=float,
+                        help="Изменить начальную скорость обучения PPO")
+    tuning.add_argument("--reward-scale", nargs=2, metavar=("NAME", "VALUE"),
+                        help="Изменить вес одной компоненты награды")
+    args = parser.parse_args()
+    if args.reward_scale is not None:
+        name, value = args.reward_scale
+        try:
+            args.reward_scale = (name, float(value))
+        except ValueError:
+            parser.error("--reward-scale VALUE должен быть числом")
+    return args
 
 
 def resolve_log_dir(args) -> str:
@@ -83,6 +95,12 @@ def main():
 
     env_cfg = registry.get_default_config(ENV_NAME)
     apply_mjx_overrides_to_playground_cfg(env_cfg)
+    if args.reward_scale is not None:
+        name, value = args.reward_scale
+        scales = env_cfg.reward_config.scales
+        if name not in scales:
+            raise ValueError(f"Неизвестная компонента награды: {name}")
+        scales[name] = value
     raw_env = registry.load(ENV_NAME, config=env_cfg)
 
     brax_env = wrapper_torch.RSLRLBraxWrapper(
@@ -101,11 +119,15 @@ def main():
     cfg_dict["seed"] = args.seed
     cfg_dict["max_iterations"] = args.max_iters
     cfg_dict["save_interval"] = args.save_interval
+    if args.learning_rate is not None:
+        cfg_dict["algorithm"]["learning_rate"] = args.learning_rate
 
     # Сохраняем конфиг до создания runner'а (construct_algorithm делает pop на actor/critic)
     config_path = os.path.join(log_dir, "config.json")
     with open(config_path, "w") as f:
-        json.dump(cfg_dict, f, indent=2, default=str)
+        json.dump({**cfg_dict, "num_envs": num_envs,
+                   "reward_scales": env_cfg.reward_config.scales.to_dict()},
+                  f, indent=2, default=str)
     print(f"Конфиг сохранён: {config_path}")
 
     runner = OnPolicyRunner(brax_env, cfg_dict, log_dir, device=device)
