@@ -7,7 +7,9 @@
 """
 
 import argparse
+import json
 import os
+from pathlib import Path
 
 from device_utils import (
     apply_mjx_overrides_to_playground_cfg,
@@ -42,6 +44,8 @@ def parse_args() -> argparse.Namespace:
     output.add_argument("--record", help="Путь для сохранения видео (mp4)")
     output.add_argument("--headless", action="store_true",
                         help="Посчитать метрики без окна и записи видео")
+    parser.add_argument("--metrics", type=Path,
+                        help="Сохранить JSON с результатами каждого эпизода при оценке")
     parser.add_argument("--episodes", type=int, default=5,
                         help="Количество эпизодов (default: 5)")
     parser.add_argument("--seed", type=int, default=42,
@@ -54,7 +58,12 @@ def parse_args() -> argparse.Namespace:
                         help="Стандартное отклонение гауссовского шума, "
                              "добавляемого к наблюдениям на каждом шаге "
                              "(имитация шума сенсоров; по умолчанию 0.0 — без шума)")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.episodes < 1:
+        parser.error("--episodes должен быть положительным")
+    if args.metrics and not (args.headless or args.record):
+        parser.error("--metrics требует --headless или --record")
+    return args
 
 
 # Порог по z-координате куба: если в течение эпизода куб поднялся выше,
@@ -115,9 +124,8 @@ def build_runner(checkpoint_path: str, device: str) -> OnPolicyRunner:
     # RSL-RL 3.x Logger обращается к env.cfg, которого нет в RSLRLBraxWrapper
     brax_env.cfg = {}
 
-    cfg_dict = build_runner_cfg(raw_env.observation_size)
-
     checkpoint_dir = os.path.dirname(os.path.abspath(checkpoint_path))
+    cfg_dict = build_runner_cfg(raw_env.observation_size, checkpoint=checkpoint_path)
     runner = OnPolicyRunner(brax_env, cfg_dict, checkpoint_dir, device=device)
     # Чекпоинт с Colab/GPU хранит тензоры на CUDA; без map_location torch.load падает на CPU/MPS.
     runner.load(checkpoint_path, map_location=device)
@@ -264,6 +272,8 @@ def run_evaluation(env, policy, args, env_cfg, is_dict_obs):
     jit_step = jax.jit(env.step)
 
     all_frames = []
+    measurements = []
+    metrics_path = getattr(args, "metrics", None)
     render_every = 2
     fps = 1.0 / env.dt / render_every
 
@@ -280,12 +290,23 @@ def run_evaluation(env, policy, args, env_cfg, is_dict_obs):
             policy, rng, env_cfg.episode_length, is_dict_obs,
             jit_reset=jit_reset, jit_step=jit_step,
             obs_noise=args.obs_noise,
-            keep_trajectory=args.record is not None,
+            keep_trajectory=args.record is not None or metrics_path is not None,
         )
         grasps += int(grasped)
         successes += int(success)
         total_rewards.append(total_reward)
         final_errors.append(final_pos_err)
+        if metrics_path is not None:
+            measurements.append({
+                "seed": episode_seed,
+                "reward": total_reward,
+                "grasp": grasped,
+                "success": success,
+                "final_distance_m": final_pos_err,
+                "reached_box": bool(trajectory[-1].info["reached_box"]),
+                "max_cube_z_m": max(_cube_z(state) for state in trajectory),
+                "min_gripper_ctrl": min(float(state.data.ctrl[-1]) for state in trajectory),
+            })
         grasp_mark = "✔" if grasped else "✘"
         success_mark = "✔" if success else "✘"
         print(f"  Эпизод {ep + 1}/{args.episodes}: "
@@ -298,6 +319,10 @@ def run_evaluation(env, policy, args, env_cfg, is_dict_obs):
 
     n = len(total_rewards)
     mean_reward = sum(total_rewards) / n
+    if metrics_path is not None:
+        metrics_path.parent.mkdir(parents=True, exist_ok=True)
+        metrics_path.write_text(json.dumps(measurements, indent=2, allow_nan=False) + "\n",
+                                encoding="utf-8")
     print(f"\nИтого: захватов {grasps}/{n}, "
           f"success rate = {successes}/{n}, "
           f"средняя награда {mean_reward:.2f}")

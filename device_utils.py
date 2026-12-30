@@ -2,32 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-
-def default_torch_device(requested: str | None = None) -> str:
-    import torch
-
-    if requested is not None:
-        return requested
-    if torch.cuda.is_available():
-        return "cuda:0"
-    if torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
-
-
-def default_num_envs(requested: int | None = None) -> int:
-    if requested is not None:
-        return requested
-    return 4096 if default_torch_device().startswith("cuda") else 16
-
-
-def rslrl_brax_wrapper_jax_device_rank(device: str) -> int | None:
-    import torch
-
-    target = torch.device(device)
-    return (target.index or 0) if target.type == "cuda" else None
+import platform
+from typing import Any, Optional
 
 
 def apply_mjx_overrides_to_playground_cfg(env_cfg: Any) -> Any:
@@ -67,7 +43,9 @@ def default_torch_device(explicit: Optional[str] = None) -> str:
 
 def rslrl_brax_wrapper_jax_device_rank(torch_device: str) -> Optional[int]:
     """device_rank для RSLRLBraxWrapper: GPU rank при CUDA, None иначе."""
-    if "cuda" in torch_device:
+    if torch_device == "cuda":
+        return 0
+    if torch_device.startswith("cuda:"):
         return int(torch_device.split(":")[-1])
     return None
 

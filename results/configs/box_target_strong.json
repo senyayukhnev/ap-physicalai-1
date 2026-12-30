@@ -18,7 +18,7 @@
   "empirical_normalization": true,
   "experiment_name": "test",
   "load_run": "-1",
-  "max_iterations": 300,
+  "max_iterations": 1001,
   "num_steps_per_env": 40,
   "resume": false,
   "resume_path": null,
@@ -27,6 +27,7 @@
   "save_interval": 50,
   "seed": 1,
   "actor": {
+    "obs_normalization": true,
     "class_name": "rsl_rl.models.mlp_model.MLPModel",
     "hidden_dims": [
       512,
@@ -40,6 +41,7 @@
     }
   },
   "critic": {
+    "obs_normalization": true,
     "class_name": "rsl_rl.models.mlp_model.MLPModel",
     "hidden_dims": [
       512,
@@ -56,7 +58,8 @@
       "state"
     ]
   },
-  "num_envs": 1024,
+  "num_envs": 4096,
+  "reset_reached_box": true,
   "reward_scales": {
     "box_target": 40.0,
     "gripper_box": 4.0,

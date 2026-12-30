@@ -9,6 +9,7 @@ import torch
 from mujoco_playground import registry
 
 from config import ENV_NAME
+from device_utils import apply_mjx_overrides_to_playground_cfg, default_torch_device
 from inference import build_runner, run_evaluation
 
 
@@ -21,9 +22,11 @@ def main() -> None:
     results_dir.mkdir(exist_ok=True)
 
     env_cfg = registry.get_default_config(ENV_NAME)
+    apply_mjx_overrides_to_playground_cfg(env_cfg)
     env = registry.load(ENV_NAME, config=env_cfg)
-    runner = build_runner(options.checkpoint, "cuda:0")
-    policy = runner.get_inference_policy(device="cuda:0")
+    device = default_torch_device()
+    runner = build_runner(options.checkpoint, device)
+    policy = runner.get_inference_policy(device=device)
     is_dict_obs = isinstance(env.observation_size, dict)
 
     def evaluate(name, *, cube_x=None, cube_y=None, obs_noise=0.0, seed=42, record=None):
@@ -35,16 +38,12 @@ def main() -> None:
         return {"cube_x": cube_x, "cube_y": cube_y, "obs_noise": obs_noise, **metrics}
 
     baseline = evaluate("baseline")
-    metric = "solved" if baseline["solved"] else "grasped"
+    # В практике 1 измеряется подъём, в практике 2 — доставка к цели.
+    metric = "grasped"
     half_successes = baseline[metric] / 2
     cases = {
-        "cube_position": [
-            {"cube_x": 0.15, "cube_y": 0.10},
-            {"cube_x": 0.25, "cube_y": 0.15},
-            {"cube_x": 0.35, "cube_y": 0.25},
-            {"cube_x": 0.40, "cube_y": 0.35},
-        ],
-        "observation_noise": [{"obs_noise": value} for value in (0.02, 0.05, 0.10, 0.20, 0.40)],
+        "cube_position": [{"cube_x": x} for x in (0.6, 0.5, 0.47, 0.44, 0.40, 0.35, 0.30)],
+        "observation_noise": [{"obs_noise": value} for value in (0.005, 0.01, 0.02, 0.03, 0.05, 0.10, 0.20)],
     }
     results = {"checkpoint": options.checkpoint, "baseline": baseline, "focus_metric": metric}
     recordings = {"baseline": baseline}
@@ -54,7 +53,7 @@ def main() -> None:
         for values in settings if baseline[metric] else settings[:1]:
             trial = evaluate(f"{name} {values}", **values)
             trials.append(trial)
-            if baseline[metric] and abs(trial[metric] - half_successes) <= 1:
+            if len(trials) >= 2 and trial[metric] <= half_successes:
                 break
         results[name] = trials
         recordings[name] = min(trials, key=lambda row: abs(row[metric] - half_successes))

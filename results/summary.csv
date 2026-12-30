@@ -1,6 +1,6 @@
-experiment,final_train_mean_reward,successes_of_10,grasps_of_10,eval_mean_reward,train_seconds
-baseline,589.45,0,0,614.56,459
-scale_half,625.80,0,0,669.10,438
-box_target_strong,779.42,0,0,472.46,479
-qpos_strong,4507.54,0,0,106.48,420
-learning_rate_half,660.38,0,0,689.94,425
+experiment,final_train_mean_reward,successes_of_10,grasps_of_10,reached_of_10,eval_mean_reward,train_seconds,delta_mean_reward,delta_sr_pp
+baseline,1403.65,10,10,10,1538.4,3530,0.0,0
+max_iters_500,1209.04,10,10,10,1357.19,1876,-194.61,0
+box_target_strong,4537.53,10,10,10,1519.17,3233,3133.88,0
+qpos_strong,4539.53,0,0,0,106.96,2710,3135.88,-100
+learning_rate_half,1397.14,10,10,10,1533.2,3214,-6.51,0
